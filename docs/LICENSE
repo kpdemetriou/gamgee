@@ -1,0 +1,20 @@
+Copyright (c) 2026 Phil Demetriou
+
+The documents in this folder are licensed under the Creative Commons
+Attribution 4.0 International License (CC BY 4.0).
+
+You are free to share (copy and redistribute the material in any medium or
+format) and adapt (remix, transform, and build upon the material) for any
+purpose, even commercially, under the following term: you must give
+appropriate credit, provide a link to the license, and indicate if changes
+were made.
+
+The full license text is at:
+https://creativecommons.org/licenses/by/4.0/legalcode
+
+The source code and the proofs elsewhere in this repository are licensed
+under the MIT License or the Apache License, Version 2.0, at your choice
+(see LICENSE-MIT and LICENSE-APACHE at the top of the repository), except
+lean/vendor/aeneas/, a copy of the Aeneas Lean library, which is under its
+own licence, the Apache License, Version 2.0 (see the LICENSE and NOTICE in
+that folder; one subfolder carries its own LICENSE beside its files).

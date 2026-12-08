@@ -1,0 +1,26 @@
+name = "gamgee_proofs"
+defaultTargets = ["GamgeeProof", "GamgeeRustProof"]
+
+[[require]]
+name = "cslib-frontier"
+git = "https://github.com/cslib-community/cslib-frontier"
+rev = "47b55328bb591b440c5433f1925cc964d7e7bc9f"
+
+[[require]]
+name = "mathlib"
+git = "https://github.com/leanprover-community/mathlib4"
+rev = "v4.37.0-rc1"
+
+[[require]]
+name = "aeneas"
+path = "vendor/aeneas"
+
+[[lean_lib]]
+name = "GamgeeProof"
+globs = ["GamgeeProof.+"]
+allowNonModules = true
+
+[[lean_lib]]
+name = "GamgeeRustProof"
+globs = ["GamgeeRustProof.+"]
+allowNonModules = true

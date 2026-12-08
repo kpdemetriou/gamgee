@@ -1,0 +1,18 @@
+[build-system]
+requires = ["maturin==1.16.0"]
+build-backend = "maturin"
+
+[project]
+name = "gamgee-kem"
+version = "1.0.0"
+description = "Python bindings of the Gamgee key encapsulation mechanism"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+requires-python = ">=3.10"
+
+[project.urls]
+Repository = "https://github.com/kpdemetriou/gamgee"
+
+[tool.maturin]
+module-name = "gamgee"

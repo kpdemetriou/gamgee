@@ -1,0 +1,115 @@
+# Builds the Python package `gamgee-kem` from `python/`: one source package and one prebuilt package
+# per platform. Every push builds and tests them. A push of a version tag also uploads them to PyPI
+# and attaches them to a GitHub release.
+name: Python packages
+
+on:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, runner: ubuntu-22.04, target: x86_64, test: true }
+          - { name: linux-aarch64, runner: ubuntu-22.04, target: aarch64, test: false }
+          - { name: macos-arm64, runner: macos-latest, target: aarch64, test: true }
+          - { name: macos-x86_64, runner: macos-15-intel, target: x86_64, test: true }
+          - { name: windows-x86_64, runner: windows-latest, target: x64, test: true }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: v1.16.0
+          working-directory: python
+          target: ${{ matrix.target }}
+          manylinux: auto
+          args: --release --locked --out dist
+      - name: Round trip with the built package
+        if: matrix.test
+        shell: bash
+        run: |
+          python -m pip install --no-index --find-links python/dist gamgee-kem
+          python - <<'EOF'
+          from gamgee import gamgee128, gamgee192, gamgee256
+          for kem in (gamgee128, gamgee192, gamgee256):
+              public_key, secret_key = kem.keygen()
+              shared_secret, ciphertext = kem.encaps(public_key)
+              assert kem.decaps(secret_key, ciphertext) == shared_secret
+          EOF
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.name }}
+          path: python/dist
+          if-no-files-found: error
+
+  sdist:
+    name: source
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: v1.16.0
+          working-directory: python
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-source
+          path: python/dist
+          if-no-files-found: error
+
+  upload:
+    name: upload to PyPI
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [wheels, sdist]
+    runs-on: ubuntu-22.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  release:
+    name: GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [upload]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Create the release and attach the packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            The Rust crate is `gamgee` on crates.io (`cargo add gamgee`). The Python package is `gamgee-kem` on PyPI (`pip install gamgee-kem`).
+
+            The files attached to this release are the Python packages as published on PyPI: the source distribution and wheels for Linux (x86_64 and aarch64), macOS (x86_64 and arm64) and Windows (x86_64).
+
+            See the README for the scheme, the proofs and how to check them.
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "Gamgee ${GITHUB_REF_NAME#v}" \
+            --notes "$NOTES"

@@ -1,0 +1,334 @@
+# Gamgee: byte-level definition
+
+This document defines Gamgee's three parameter sets, `gamgee128`, `gamgee192` and `gamgee256` (targeting NIST categories 1, 3 and 5), byte for byte. Every algorithm is stated once in terms of the set's parameters. Parameters are symbolic in the algorithms, and section 2 gives their values. Choices carried over from HQC follow HQC's specification and its reference implementation.
+
+## Summary
+
+1. Gamgee is HQC's KEM with the ring product replaced by a public random n x n bit matrix M and with a grid of `a` key rows by `b` ciphertext rows instead of HQC's single key and ciphertext vector. It has three sets, `gamgee128`, `gamgee192` and `gamgee256` (section 2), and every algorithm is stated once in terms of the set's parameters.
+2. Everything else is HQC's: SHAKE256 and SHA3 with HQC's domain bytes, the seed chain, the two fixed-weight samplers in the same roles (the encryption sampler reads d-bit words instead of 32-bit ones, d = 128, 224 or 288 by set, section 4), little-endian packing, the Reed-Muller/Reed-Solomon code with a k-byte message and the salted Fujisaki-Okamoto transform with implicit rejection.
+3. M row i is the first n bits of SHAKE256(seed_ek || LE32(i) || 0x04), and rows are independent.
+4. Key generation draws y_0..y_{a-1}, then x_0..x_{a-1} from the secret stream, with S_i = x_i + y_i M.
+5. Encryption draws (r2_j, r1_j) for j = 0..b-1 from the theta stream, with U_j = r1_j + r2_j M^T and no e.
+6. Codeword bit t of inner block k is in grid cell (t mod a, k*c + t div a), and its mask is <S_row, r2_col>.
+7. Sizes: public key 32 + a*n/8, ciphertext b*n/8 + n1*n2/8 + SALT_BYTES, secret key 32, shared secret 32.
+8. Decryption noise is <x_i, r2_j> + <y_i, r1_j> (section 8).
+9. HQC is a special case of Gamgee's generic core: when run on rotation matrices built from HQC's own samples, the core computes HQC's key, ciphertext and decryption-input formulas (section 13). This applies only to the core and leaves out Gamgee's own sampling, matrix and layout.
+
+## 1. Conventions
+
+- A bit vector of length L is stored as ceil(L/8) bytes, bit l in byte l div 8 at bit position l mod 8 (least significant first). In 64-bit words: bit l is bit l mod 64 of word l div 64, words little-endian. This is HQC's packing.
+  Because n is a multiple of 64 and 128*mult*n1 is a multiple of 64, Gamgee has no padding bits: every byte string of the right length is a valid public key or ciphertext.
+- `<u, v>` is the inner product over GF(2): parity of the popcount of u AND v.
+- `+` on bits and vectors is XOR.
+- `LE32(i)` is the 4-byte little-endian encoding of i.
+- "LE32 of bytes", "LE128 of bytes" and in general "LE_d of bytes" read 4, 16 or d/8 bytes as an unsigned little-endian integer: byte l has weight 256^l.
+- `SHAKE256(z)[0..L)` is the first L bytes of output. `XOF(z)` is a SHAKE256 instance that absorbs z and is then squeezed sequentially. Successive squeezes continue the same output stream, as in HQC's reference implementation (`xof_get_bytes`).
+- Matrices: M[k][l] is row k, column l. A vector times a matrix is a row vector: (v M)[l] = sum over k of v[k] M[k][l], which is the XOR of the rows of M indexed by the support of v. (v M^T)[l] = <v, row l of M>.
+- Grid: rows i = 0..a-1 belong to the key (x_i, y_i, S_i), and columns j = 0..b-1 belong to the ciphertext (r1_j, r2_j, U_j). So "row j of U" is the ciphertext vector of grid column j.
+
+## 2. Parameters
+
+| Symbol | Meaning | Constraint |
+|---|---|---|
+| n | length of every secret, key and ciphertext row | multiple of 64; n < 2^24 (the keygen sampler draws 24-bit candidates, section 4) |
+| w | weight of each x_i and y_i | w <= support array bound (see section 12) |
+| wr | weight of each r1_j and r2_j | same |
+| mult | Reed-Muller duplication | n2 = 128*mult |
+| n1 | Reed-Solomon length in bytes | n1 - k even, n1 <= 255; delta = (n1 - k)/2 |
+| k | message length in bytes (Reed-Solomon dimension) | 16, 24 or 32 by set (HQC-1, -3, -5 use the same, `PARAM_K`) |
+| SALT_BYTES | salt length in bytes | 16, 24 or 32 by set |
+| THETA_BYTES | length of theta, the encryption seed, in bytes | 32 at `gamgee128`; 64 at `gamgee192` and `gamgee256` |
+| a | grid rows (key rows) | a*c >= n2 |
+| c | grid columns per inner block | c = ceil(n2 / a): a larger c would add columns that carry no codeword bits but still cost a ciphertext row |
+| b | grid columns (ciphertext rows) | b = n1*c |
+| d | word width of SampleEncrypt, in bits (section 4) | a multiple of 8; 128, 224 or 288 by set; d = 32 (HQC's) only in the HQC-1 instance of section 13 |
+
+Derived: n2 = 128*mult, P = n1*n2 codeword bits (always a multiple of 64), thr = floor(2^24 / n)*n and mu = floor(2^32 / n).
+Fixed sizes from HQC, the same in every set: SEED_BYTES = 32, shared secret 32.
+HQC uses SALT_BYTES = 16 at every level. Gamgee scales the salt with the category.
+
+The Reed-Solomon constants for n1 (generator polynomial, `ALPHA_IJ_POW` and `EVAL_ALPHA_POW` tables) are regenerated by their definitions over GF(2^8) with HQC's field polynomial and primitive element alpha = 0x03 (the value that reproduces HQC-1's tables at n1 = 46): `ALPHA_IJ_POW[i][j-1] = alpha^((i+1)*j)` for i < 2*delta, 1 <= j < n1, and `EVAL_ALPHA_POW[i][j-1] = beta_i^j` with beta_i = alpha^-(n1 - k + i) for i < k, 1 <= j <= delta (the evaluation point of message position i, as in HQC-5's reference implementation).
+The generator polynomial is g(x) = product over i = 1..2*delta of (x - alpha^i), which is monic with coefficients stored lowest degree first. At n1 = 46, this is HQC-1's polynomial. If n1 = 46, the HQC-1 tables apply unchanged.
+The same rule gives HQC-3's polynomial at (n1, k) = (56, 24) and HQC-5's at (90, 32), coefficient for coefficient.
+
+**The three sets.** Primary parameters:
+
+| | `gamgee128` | `gamgee192` | `gamgee256` |
+|---|---|---|---|
+| NIST category (target) | 1 | 3 | 5 |
+| n | 24704 | 49152 | 82944 |
+| w = wr | 66 | 98 | 130 |
+| mult (n2) | 2 (256) | 3 (384) | 3 (384) |
+| Reed-Solomon (n1, k), delta | (30, 16), 7 | (40, 24), 8 | (56, 32), 12 |
+| a, c, b | 86, 3, 90 | 128, 3, 120 | 128, 3, 168 |
+| d (bits), bytes per word | 128, 16 | 224, 28 | 288, 36 |
+| message k, salt (bytes) | 16, 16 | 24, 24 | 32, 32 |
+| theta (bytes) | 32 | 64 | 64 |
+| seeds, shared secret (bytes) | 32, 32 | 32, 32 | 32, 32 |
+
+Derived values:
+
+| | `gamgee128` | `gamgee192` | `gamgee256` |
+|---|---|---|---|
+| P = n1*n2 | 7680 | 15360 | 21504 |
+| thr, mu | 16774016, 173857 | 16760832, 87381 | 16754688, 51781 |
+| Public key (bytes) | 265,600 | 786,464 | 1,327,136 |
+| Ciphertext (bytes): U + V + salt | 278,896 = 277,920 + 960 + 16 | 739,224 = 737,280 + 1,920 + 24 | 1,744,544 = 1,741,824 + 2,688 + 32 |
+| Public key + ciphertext | 544,496 | 1,525,688 | 3,071,680 |
+| M (bytes, never sent) | 76,285,952 | 301,989,888 | 859,963,392 |
+
+All constraints in the table above hold: n is a multiple of 64 and below 2^24, P is a multiple of 64, c = ceil(n2 / a) = 3, b = n1*c and n1 - k is even.
+
+Reed-Solomon generator polynomials, lowest degree first:
+- n1 = 30, k = 16: 29, 228, 215, 62, 196, 54, 94, 54, 58, 99, 20, 218, 180, 27, 1.
+- n1 = 40, k = 24: 93, 57, 69, 99, 35, 218, 45, 16, 150, 208, 126, 105, 25, 97, 39, 113, 1.
+- n1 = 56, k = 32: 171, 108, 173, 187, 199, 93, 56, 251, 133, 124, 57, 203, 172, 232, 197, 130, 183, 15,
+  174, 168, 20, 50, 174, 141, 1.
+
+**Set `gamgee128`:**
+n = 24704, w = wr = 66, mult = 2 (n2 = 256), n1 = 30 (delta = 7), a = 86, c = 3, b = 90, P = 7680, d = 128. thr = 16774016, mu = 173857. The public key is 265,600 bytes, the ciphertext is 278,896 bytes (U 277,920, V 960, salt 16) and M is 76,285,952 bytes. Reed-Solomon generator polynomial at n1 = 30, lowest degree first: 29, 228, 215, 62, 196, 54, 94, 54, 58, 99, 20, 218, 180, 27, 1.
+Decryption failure rate: proved log2 DFR <= -133.701 for uniform fixed-weight supports, with ties in the inner decoder counted as failures, averaged over keys. This is machine-checked in Lean (`Gamgee.DFR.dfr_le`). For the section 4 sampler (d = 128) on independent uniform words, the rounding factor U^(2cm) of the bound (2cm = 48 supports) is 1 + 2^-102.7, and the bound stays log2 DFR <= -133.701. In Lean, `Gamgee.Sampler.gamgee128_factor48` proves U^48 <= 1 + 2^-100. With d = 32, the same factor is 2^0.0135, giving -133.688.
+
+**Quantum security level.** NIST measures a quantum attack by its total gate count under a circuit depth limit MAXDEPTH and compares it with key search on AES-128. Its current figure for AES-128 is 2^157 / MAXDEPTH gates (2022 call, from Jaques et al. 2020), and its 2016 figure is 2^170 / MAXDEPTH (from Grassl et al. 2016). At MAXDEPTH 2^96 neither figure applies, because AES-128's Grover search then fits without splitting. The bar is its unrestricted cost, 2^83.4 or 2^87.45 gates. The like-for-like way to count an attack against these figures is a full Clifford+T count of the attack circuit, including uncomputation, which is how both AES figures are counted.
+The best known quantum decoding attacks without quantum memory (Grover with Stern or MMT list merging inside the oracle) give gamgee128 these margins on the ciphertext side, with the key side 0.6 bits higher (see `docs/parameters.md`):
+- at MAXDEPTH 2^40 and 2^64: +19.0 bits against 2^157 / MAXDEPTH and +6.0 bits against 2^170 / MAXDEPTH.
+- at MAXDEPTH 2^96: +20.1 bits against 2^83.4 and +16.0 bits against 2^87.45.
+
+Unmodelled refinements (BJMM-style merging and the block structure of the error) may take up to about 2 bits off, so the range at 2^40 and 2^64 is +17 to +19 bits against NIST's current figure and +4 to +6 bits against the 2016 figure. A Toffoli-only count, which is a lower bound and is not directly comparable, gives +10.5 and -2.5 bits at those depths. Attacks with quantum-walk subroutines are cheaper only if quantum memory access costs logarithmic time, which is not a gate count in NIST's sense. Even under that assumption, they move only the 2^96 margins, to +11.1 and +7.1 bits. gamgee128 therefore meets level 1 against quantum attackers under NIST's current reference at every MAXDEPTH, and under the 2016 reference with a margin of about 4 to 6 bits in the like-for-like count. HQC-1, counted the same way, is about 0.9 bits higher at 2^40 and 2^64.
+
+**Sets `gamgee192` and `gamgee256`:** These sets are chosen so that the standard Stern estimate for one target is at least 10 bits above NIST's reference for the category, and `gamgee256` has n = 82,944 for a wider proved failure margin. Their parameters are in the tables above.
+Decryption failure rate: rigorous bound log2 DFR <= -206.736 (`gamgee192`) and <= -265.415 (`gamgee256`) for uniform fixed-weight supports, with ties counted as failures, averaged over keys, each with a single certificate case. Both are machine-checked in Lean (`Gamgee.DFR.dfr_le_192`, `Gamgee.DFR.dfr_le_256`). For the section 4 sampler on independent uniform words, the rounding factor U^(2cm) (2cm = 54 and 78 supports) is 1 + 2^-196.8 and 1 + 2^-259.3, which leaves both bounds unchanged at the precision shown. In Lean, the sampler terms of the closing theorems are proved from the exact excess of each factor: U^(2b) - 1 is 2^-194.651 at `gamgee192` and 2^-257.157 at `gamgee256`, proved as U^240 <= 1 + 2^-194 and U^336 <= 1 + 2^-257.
+
+## 3. Symmetric functions (all from HQC)
+
+| Name | Definition | Origin |
+|---|---|---|
+| XOF(z) | SHAKE256 absorbing z, squeezed as a stream | HQC |
+| XOF_dom(z, d) | SHAKE256 absorbing z then the byte d | HQC |
+| G(h_ek, m, salt) | SHA3-512(h_ek \|\| m \|\| salt \|\| 0x00), 64 bytes = K \|\| theta; m is k bytes, salt SALT_BYTES. When THETA_BYTES > 32 (`gamgee192`, `gamgee256`), theta continues with the first THETA_BYTES - 32 bytes of SHA3-512(h_ek \|\| m \|\| salt \|\| 0x05) | HQC; the second call is Gamgee's |
+| H(ek) | SHA3-256(ek \|\| 0x01), over the whole public key | HQC |
+| I(seed) | SHA3-512(seed \|\| 0x02), 64 bytes = seed_dk \|\| seed_ek | HQC |
+| J(h_ek, sigma, ct) | SHA3-256(h_ek \|\| sigma \|\| ct \|\| 0x03), over the whole ciphertext; sigma is k bytes | HQC |
+| RowXOF(seed_ek, i) | SHAKE256(seed_ek \|\| LE32(i) \|\| 0x04)[0 .. n/8) | Gamgee |
+| ThetaXOF(theta) | XOF_dom(theta, 0x06) when THETA_BYTES = 32 (`gamgee128`); XOF(theta) when THETA_BYTES = 64 (`gamgee192`, `gamgee256`), apart from every other SHAKE256 input by its length | Gamgee |
+
+In Gamgee, H and J absorb the whole public key and ciphertext (265,600 and 278,896 bytes at `gamgee128`). HQC already hashes both whole, so the definition is unchanged.
+
+Domain separation. HQC's domain bytes are 0, 1, 2, 3 for G, H, I, J (all SHA3) and k for the KEM seed stream (SHAKE256). The secret stream and the theta stream use no domain byte in HQC. Gamgee's matrix rows take `0x04`, the smallest value HQC does not use. Separation would hold even without it, because the row input is 37 bytes and every other SHAKE256 input in the scheme has a different length, but the byte makes it explicit. G's second call at `gamgee192` and `gamgee256` takes `0x05`. At `gamgee128`, theta and seed_dk are both 32 bytes, so the theta stream takes the byte `0x06`, the smallest value no other call uses. With it, every pair of calls within one function differs in its last byte or its length. At `gamgee192` and `gamgee256`, theta is 64 bytes and the theta stream stays XOF(theta): its length already sets it apart from the 32-byte seed_dk and from every other SHAKE256 input, because the sponge padding differs. The Lean theorems treat both streams as free functions, so no proof depends on these labels.
+
+Hash lengths. At every level, G is SHA3-512 split into a 32-byte K and a 32-byte start of theta, H and J are SHA3-256, I is SHA3-512, and the shared secret and the seeds are 32 bytes, as in HQC-3 and HQC-5. SHAKE256 has a 512-bit capacity and a 256-bit security strength (FIPS 202), so it serves category 5 as it does in HQC-5. At `gamgee192` and `gamgee256`, theta is 64 bytes: with a 256-bit theta, the conservative quantum theorems give nothing at those sets (a limit of the proof; no attack is known). Because theta never appears in a key or ciphertext, it changes no size. The second SHA3-512 call leaves HQC's G unchanged at `gamgee128` and serves every set with one code path.
+
+## 4. Samplers (from HQC, with n in place of 17669)
+
+- **SampleKeygen(xof, weight)** = HQC's key-generation fixed-weight sampler. Repeat until `weight` indices are accepted: squeeze 3 bytes, compute candidate = b0 | b1<<8 | b2<<16, and accept if candidate < thr and candidate mod n (Barrett reduction with mu) is not already in the support. Indices keep their order of acceptance. Bytes consumed: 3 per candidate, variable. The 24-bit candidates require n < 2^24, which holds at all three sets (largest n = 82944 < 2^17).
+- **SampleEncrypt(xof, weight)** = HQC's encryption fixed-weight sampler with words of d bits (section 2) in place of HQC's 32. With L = d/8, squeeze exactly L*weight bytes. For i in 0..weight: u = LE_d of bytes L*i..L*i+L, and s_i = i + ((u * (n - i)) >> d) (a d x 24 to (d+24)-bit product, top bits, with n < 2^24). Then, for i from weight-2 down to 0, if s_i equals any s_j with j > i, set s_i = i. Bytes consumed: exactly L*weight. `gamgee128` uses d = 128, **SampleEncrypt128** (16 bytes per word), `gamgee192` uses d = 224 (28 bytes), and `gamgee256` uses d = 288 (36 bytes). With d = 32 (the HQC-1 instance only), this is HQC's sampler byte for byte: 4*weight bytes, u = LE32 of bytes 4i..4i+4, s_i = i + ((u * (n - i)) >> 32), and the same fix-up.
+  Why these widths: on ideal range draws, the output is exactly a uniform support. On uniform d-bit words, each draw is off by at most about (n - i)/2^d in relative likelihood. Over one encryption's 2b supports, the distance from uniform supports is at most U(n, wr, d)^(2b) - 1 with U = product over j < wr of (n - j)*ceil(2^d / (n - j)) / 2^d: 2^-100.8 for `gamgee128` (180 supports), 2^-194.6 for `gamgee192` (240), and 2^-257.2 for `gamgee256` (336), each below the category's level. With 32-bit words, the distance from uniform supports is about 2^-12.9 over one encryption's 2b supports, which is why Gamgee does not use HQC's width.
+  The sampler has no rejection, so it runs exactly `weight` iterations and reads a fixed number of bytes, and each scaling step uses a fixed number of 64 x 64 to 128-bit limb products (2 at d = 128, 4 at d = 224 with three 64-bit limbs and one 32-bit top limb, and 5 at d = 288 with four 64-bit limbs and one 32-bit top limb). It is the sampler of the Lean model (`Gamgee.Sampler.sample`, `Gamgee.Fam.sampleEncW`).
+- The support becomes an n-bit vector with HQC's support-to-vector conversion (`write_support_to_vector`).
+- Roles as in HQC: SampleKeygen for key secrets, SampleEncrypt for encryption randomness.
+
+## 5. The public matrix
+
+```
+ExpandRow(seed_ek, i):            # 0 <= i < n
+    bytes = SHAKE256(seed_ek || LE32(i) || 0x04)[0 .. n/8)
+    return bytes as an n-bit vector (section 1 packing)   # row i of M, M[i][l] = bit l
+```
+
+M is never serialised. HQC's random-vector expansion of the public h is not used.
+
+## 6. Code and grid layout
+
+- **Encode(m)**: HQC's concatenated encoder: Reed-Solomon encode k bytes to n1 bytes, then encode each byte to a 128-bit Reed-Muller RM(1,7) codeword repeated `mult` times. Output: a P-bit vector cw. Inner block k (0 <= k < n1) is bits k*n2 .. k*n2 + n2 - 1. Within it, bit t (0 <= t < n2) is bit t mod 128 of copy t div 128.
+- **Decode(noisy)**: HQC's concatenated decoder, unchanged, on a P-bit vector.
+- **Layout(p)** for codeword position p (0 <= p < P): k = p div n2, t = p mod n2, row(p) = t mod a, col(p) = k*c + t div a. Cells with t >= n2 do not exist on the wire. There are n1*(a*c - n2) of them, and nothing is computed for them.
+  At `gamgee192` and `gamgee256` (a = 128, mult = 3, c = 3), this reads: row(p) = the bit's index within its 128-bit Reed-Muller copy, col(p) = 3 * (p div n2) + its copy number. Every cell of the block's three columns carries a codeword bit. At `gamgee128` (a = 86, mult = 2), a column mixes the two copies. The Lean failure model states the same map (`Gamgee.DFR.bitIdx`: bitIdx = copy*128 + index, row = bitIdx mod a, column = bitIdx div a).
+
+Each inner block occupies its own c columns, so different blocks never share an encryption column.
+
+## 7. PKE
+
+```
+PKE.KeyGen(seed_pke):                                   # seed_pke: 32 bytes
+    seed_dk || seed_ek = I(seed_pke)
+    xof = XOF(seed_dk)
+    for i in 0..a-1:  y_i = SampleKeygen(xof, w)        # Y block first
+    for i in 0..a-1:  x_i = SampleKeygen(xof, w)
+    for i in 0..a-1:  S_i = x_i
+    for r in 0..n-1:
+        M_r = ExpandRow(seed_ek, r)
+        for i in 0..a-1: if y_i[r] = 1: S_i = S_i + M_r # S_i = x_i + y_i M
+    ek = seed_ek || S_0 || S_1 || ... || S_{a-1}        # each S_i as n/8 bytes
+    dk = seed_dk
+    return (ek, dk)
+
+PKE.Encrypt(ek, m, theta):                              # m: k bytes, theta: THETA_BYTES
+    seed_ek = ek[0..32); S_i = ek[32 + i*n/8 .. 32 + (i+1)*n/8)
+    xof = ThetaXOF(theta)                               # section 3
+    for j in 0..b-1:
+        r2_j = SampleEncrypt(xof, wr)                   # r2 before r1, as in HQC (no e)
+        r1_j = SampleEncrypt(xof, wr)
+    for j in 0..b-1: U_j = r1_j
+    for l in 0..n-1:
+        M_l = ExpandRow(seed_ek, l)
+        for j in 0..b-1: U_j[l] = U_j[l] + <r2_j, M_l>  # U_j = r1_j + r2_j M^T
+    cw = Encode(m)
+    for p in 0..P-1:
+        V[p] = cw[p] + <S_row(p), r2_col(p)>
+    return (U_0 .. U_{b-1}, V)
+
+PKE.Decrypt(dk, U, V):
+    xof = XOF(dk)
+    for i in 0..a-1:  y_i = SampleKeygen(xof, w)        # x is not drawn
+    for p in 0..P-1:
+        noisy[p] = V[p] + <y_row(p), U_col(p)>
+    return Decode(noisy)
+```
+
+The loops define the values computed, and section 15 covers the constant-time form of the computation.
+
+Order of the secret rows: all of Y is drawn before all of X, as HQC draws y before x, so that decryption reads only the start of the secret stream and runs `a` sampler calls without sampling x. With an interleaved order, decryption would have to run all `2a` calls, because the keygen sampler consumes a variable number of bytes and x_i cannot be skipped without running it.
+
+## 8. Correctness
+
+For a cell (i, j):
+
+- <y_i, U_j> = <y_i, r1_j> + <y_i, r2_j M^T> = <y_i, r1_j> + y_i M r2_j^T.
+- <S_i, r2_j> = <x_i, r2_j> + <y_i M, r2_j> = <x_i, r2_j> + y_i M r2_j^T.
+- Their sum, which is V[p] + <y_row, U_col> + cw[p], is <x_i, r2_j> + <y_i, r1_j>. The y_i M r2_j^T
+  terms cancel.
+
+So noisy = cw + N with N[p] = <x_row(p), r2_col(p)> + <y_row(p), r1_col(p)>, and decryption succeeds
+whenever HQC's decoder corrects N. The consequence for the convention: M appears on the
+key side and M^T on the ciphertext side. Swapping them breaks the cancellation unless both are swapped
+together.
+
+## 9. KEM (HQC's transform)
+
+```
+KeyGen(seed_kem):                                       # 32 bytes from a secure source
+    seed_pke = XOF_dom(seed_kem, k).squeeze(32)         # domain byte k
+    (ek, _) = PKE.KeyGen(seed_pke)
+    return (ek, sk = seed_kem)
+
+Encaps(ek, m, salt):                                    # m: k, salt: SALT_BYTES bytes, secure source
+    h_ek = H(ek)
+    K || theta = G(h_ek, m, salt)                       # K: 32 bytes, theta: THETA_BYTES
+    (U, V) = PKE.Encrypt(ek, m, theta)
+    ct = U_0 || ... || U_{b-1} || V || salt
+    return (K, ct)
+
+Decaps(sk, ct):
+    xof = XOF_dom(sk, k)
+    seed_pke = xof.squeeze(32); sigma = xof.squeeze(k)  # sigma: k bytes
+    (ek, dk) = PKE.KeyGen(seed_pke)
+    parse ct as U (b rows of n/8 bytes), V (P/8 bytes), salt (SALT_BYTES bytes)
+    m' = PKE.Decrypt(dk, U, V)
+    h_ek = H(ek)
+    K' || theta' = G(h_ek, m', salt)
+    ct' = PKE.Encrypt(ek, m', theta') serialised || salt
+    K_bar = J(h_ek, sigma, ct)
+    return K' if ct' = ct else K_bar                    # constant-time compare and select
+```
+
+The domain byte of the KEM seed stream is k, as in HQC at every level: 16, 24 and 32 for the three sets. None of
+these equals a hash domain byte (0 to 3) or the row byte (4), and the row input (37 bytes) differs in length from
+the KEM seed input (33 bytes) in any case. sigma, the implicit-rejection secret, is k bytes, as in HQC, so it is as
+long as the category's key length.
+
+## 10. Sizes
+
+| Item | Bytes | `gamgee128` | `gamgee192` | `gamgee256` |
+|---|---|---|---|---|
+| Public key | 32 + a*n/8 | 265,600 | 786,464 | 1,327,136 |
+| Secret key | 32 | 32 | 32 | 32 |
+| Ciphertext | b*n/8 + n1*n2/8 + SALT_BYTES | 278,896 (U 277,920, V 960, salt 16) | 739,224 (U 737,280, V 1,920, salt 24) | 1,744,544 (U 1,741,824, V 2,688, salt 32) |
+| Shared secret | 32 | 32 | 32 | 32 |
+| M (never sent) | n^2/8 | 76,285,952 | 301,989,888 | 859,963,392 |
+
+For `gamgee192`: a*n/8 = 128*6,144 = 786,432, plus 32 = 786,464. For the ciphertext, b*n/8 = 120*6,144 = 737,280 and n1*n2/8 = 40*48 = 1,920, plus salt 24 gives 739,224. For `gamgee256`: 128*10,368 = 1,327,104, plus 32 = 1,327,136. For the ciphertext, 168*10,368 = 1,741,824 and 56*48 = 2,688, plus salt 32 gives 1,744,544.
+
+The stored formats are the same at every set: public key seed_ek || S_0 || ... || S_{a-1}, ciphertext U_0 || ... || U_{b-1} || V || salt, in the section 1 packing, and the secret key is the 32-byte seed.
+
+## 11. XOF and hash consumption
+
+| Operation | SHAKE256 output | Hash calls |
+|---|---|---|
+| KeyGen | 32 (seed_kem stream) + secret stream for 2a SampleKeygen calls + a*w*n/8 (the w rows at the support of each y_i, n/8 bytes each; a row in several supports is expanded each time) | I |
+| Encaps | 2*b*wr*d/8 (theta stream, exact) + n^2/8 | H, G |
+| PKE.Decrypt alone | secret stream for a SampleKeygen calls | none |
+| Decaps | 32 + k (seed_kem stream) + secret stream for 2a calls (keygen) + a calls (decrypt) + 2*b*wr*d/8 + a*w*n/8 (key rows) + n^2/8 (re-encryption) | I, H, G, J |
+
+- The secret stream is variable: 3 bytes per candidate. Expected bytes per vector
+  = 3 * sum over i < w of 1 / (q*(1 - i/n)), with q = thr / 2^24. HQC-1 for comparison: about 201.5 per vector.
+  `gamgee128`, `gamgee192`, `gamgee256`: about 198.3, 294.6 and 390.8 bytes per vector, so about
+  34.1, 75.4 and 100.1 KB for the 2a vectors of KeyGen.
+- Encaps at `gamgee128`: 190,080 bytes from the theta stream (180 supports of 66 words of 16 bytes),
+  76,285,952 bytes of matrix. At `gamgee192`: 658,560 bytes (240 supports of 98 words of 28 bytes),
+  301,989,888 bytes of matrix. At `gamgee256`: 1,572,480 bytes (336 supports of 130 words of 36 bytes),
+  859,963,392 bytes of matrix.
+- Decaps expands the a*w key-row selections for H(ek), then all n rows for the re-encryption. Keeping M does not
+  save the key-row expansions: reading a stored M at the secret support positions is forbidden (section 15). An
+  implementation that keeps M must compute S by the dense streaming form of section 7 instead. Decrypt alone
+  needs no M.
+- KeyGen's matrix consumption per set:
+
+  | Set | a*w rows | KeyGen matrix bytes | Keccak permutations (rows x ceil(n/8/136)) | Share of a full pass over M |
+  |---|---|---|---|---|
+  | `gamgee128` | 5,676 | 17,527,488 | 130,548 | 23.0% |
+  | `gamgee192` | 12,544 | 77,070,336 | 577,024 | 25.5% |
+  | `gamgee256` | 16,640 | 172,523,520 | 1,281,280 | 20.1% |
+- Each row costs ceil(n/8 / 136) Keccak-f permutations (23, 46 and 77 per row at `gamgee128`, `gamgee192`,
+  `gamgee256`, so about 0.57, 2.26 and 6.39 million per expansion of M, which is Encaps' cost).
+
+## 12. Relation to HQC's code
+
+- Unchanged algorithms: the Keccak permutation and the symmetric functions (the H and J inputs grow), the two samplers (SampleEncrypt with its word width d as a per-set constant, section 4) and the support-to-vector conversion, the byte and word packing, the concatenated code (Reed-Muller, Reed-Solomon, GF(2^8)) and the KEM flow.
+- Constants that change: n, n1, n2, w, wr, delta, the Reed-Solomon generator polynomial and its two tables, mu, the rejection threshold and every size. At `gamgee192` and `gamgee256`, k (24, 32), SALT_BYTES (24, 32) and the encryption sampler's word width d also change. HQC's third error weight is omitted (no e).
+- Not used: HQC's ring product, its random-vector expansion of h and its PKE (replaced by section 7).
+- Traps when reusing HQC's code: HQC's last-word mask is 0 when n is a multiple of 64, so its random-vector expansion would clear the last word. Gamgee does not call it and must not. The support arrays are sized by the larger weight, so the bound must cover max(w, wr). The Barrett reduction must be checked again for Gamgee's n.
+
+## 13. HQC as a special case
+
+**Generic core.** Over any n x n matrix family, with key rows X_i, Y_i (i < A), ciphertext rows R1_j, R2_j (j < B), an optional noise grid E and a layout L mapping codeword position p to a cell:
+
+```
+S_i = X_i + Y_i M          U_j = R1_j + R2_j M^T
+V[p] = cw[p] + <S_L(p).row, R2_L(p).col> + E[L(p)]
+noisy[p] = V[p] + <Y_L(p).row, U_L(p).col>
+```
+
+Gamgee is the core with M from section 5, rows from section 7, E = 0 and the layout of section 6.
+
+**HQC-1 instance.** n = 17669, A = n, B = 1, P = 17664, and, writing X^t for rotation by t and
+sigma(v)[k] = v[(-k) mod n]:
+
+- M = Rot(h): M[k][l] = h[(l - k) mod n], so row k is X^k h (h is HQC's public vector expanded from seed_ek);
+- X_t = X^-t x and Y_t = X^-t y, that is X_t[k] = x[(k + t) mod n];
+- R2_0 = sigma(r2), R1_0 = sigma(r1);
+- E[t][0] = e[t];
+- L(p) = (p, 0); rows p >= 17664 carry nothing (HQC's truncation);
+- serialisation: ek = seed_ek || S_0; ct = sigma(U_0) || V || salt.
+
+x and y come from HQC's secret stream (two SampleKeygen calls), and r2, e, r1 come from HQC's theta stream (three SampleEncrypt calls with d = 32, weights 76, 76, 76). Then S_t = X^-t s, so S_0 = s, and sigma(U_0) = r1 + r2 h = u. V[p] is coefficient p of s r2 + e, so V = v, and <Y_t, U_0> is coefficient t of y u, so noisy equals HQC's decryption input. The identity behind all four is <X^-t a, sigma(b)> = (a b)_t. The reversal sigma is needed because HQC multiplies both s and u by h, while Gamgee uses M on one side and M^T on the other.
+
+**Proved relation.** The four equalities above hold for every n > 0, over any commutative ring F of characteristic 2 and for all vectors h, x, y, r1, r2, e and cw (the codeword padded with zeros to length n), with products taken in F[X]/(X^n - 1): S_0 = s = x + h y, sigma(U_0) = u = r1 + h r2, V = v = cw + s r2 + e (coefficient by coefficient, before HQC's truncation) and noisy = v - u y (HQC's decryption input). This is the Lean theorem `HQC.hqc_is_special_case`.
+
+**What differs on this instance:** the matrix family goes from seeded random rows to the rotations of h. The secret-row structure goes from a independent samples to n rotations of one sample, so the secret stream draws 2 vectors in place of 2a. The column structure goes from b independent samples to one, read through sigma. The extra noise goes from none to a weight-76 e drawn between r2 and r1. The layout goes from block columns to one column, and the truncation follows directly from "only codeword positions exist" once the layout is one column. Serialisation goes from all rows of S and U to S_0 and sigma(U_0). The parameters differ too: n is not a multiple of 64, n1 = 46, mult = 3, w = 67 and wr = 76.
+
+**Result:** on this instance, Gamgee's key, ciphertext and decryption-input formulas are HQC's, so Gamgee and HQC differ only in the parts listed above. **Limits:** the result does not establish that Gamgee's samplers, hashes, codes or KEM transform agree with HQC's, and it does not cover Gamgee's matrix expansion, sampling order and stream lengths, layout, multi-row serialisation, constant-time evaluation or any security relation between the two schemes.
+Those are covered by the known-answer files in section 14 and, for agreement with the specification, by the stage 2 Lean proofs (the Lean translation of the Rust crate and the proofs that it computes the scheme proved secure in stage 1).
+
+## 14. Test vectors for Gamgee
+
+**Inputs.** The NIST CTR-DRBG is seeded as in HQC's KAT generator, so the same harness drives both schemes: per count, it produces seed_kem, then m, then salt. The harness has two levels: a top DRBG seeded with the 48 bytes 0, 1, ..., 47 produces one 48-byte seed per count, and a per-count DRBG seeded with that seed produces seed_kem (32 bytes), m (k bytes) and salt (SALT_BYTES bytes) in that order, as HQC's encapsulation draws `PARAM_K` and then `SALT_BYTES` bytes from the KAT generator's DRBG.
+
+**Files.** Per set, the known-answer file uses HQC's `.rsp` format with 100 counts, each holding `seed`, `sk` and `ss` in full and the SHA3-256 digests of `pk` and `ct` (`rust/tests/data/<set>_kat_digest.rsp`). A full public key and ciphertext are hundreds of kilobytes to megabytes, so 100 full entries would be too large to ship.
+
+## 15. Implementation notes
+
+- **Memory.** M is n^2/8 bytes (76,285,952 bytes at `gamgee128`, 859,963,392 at `gamgee256`), but never has to be held: rows are independent, so KeyGen expands the rows it needs one at a time, keeping S (a*n/8 bytes), and Encrypt streams every row one at a time, keeping U (b*n/8 bytes). Rows can be generated in parallel threads.
+- **Which operations need M.** KeyGen: the w rows at the support of each y_i, a*w row expansions in all (a row selected by several y_i is expanded each time). Encrypt: all rows (every bit of every U_j uses one row). Decrypt: none. Decaps: the KeyGen rows, then all rows for the re-encryption.
+- **Constant time, specific to Gamgee.** KeyGen: the supports of y_i are secret. Compute S_i = x_i + the XOR of the rows M_r for the w positions r of y_i's support, in support order, each row expanded by ExpandRow(seed_ek, r): r enters SHAKE256 as data, so no table lookup and no memory address depends on it, and the loop runs w times for every i. Add x_i in its dense form, built by the masked support-to-vector conversion (`write_support_to_vector`), never by setting bits at its support positions. Never read a stored M at the secret row indices, and never stream every row while skipping the rows outside the support. The result equals the definition in section 7, because the positions of a support are distinct. Encrypt: r2_j is secret (theta derives from m), so compute <r2_j, M_l> as AND plus parity with r2_j held as a dense n-bit vector, about b*n^2/64 word operations, never by reading M_l at the support positions (secret-dependent addresses). The mask bits <S_row(p), r2_col(p)> and the decryption inner products use the same dense form. The sparse evaluation that reads and flips bits at support positions is for tests only. SampleEncrypt128: compute the 128 x 32 to 160-bit product with fixed-width limb multiplications (with u = hi*2^64 + lo: (hi*(n-i) + ((lo*(n-i)) >> 64)) >> 64 from two 64 x 64 to 128-bit products), never with a big-integer routine whose time depends on the data. At d = 224 and 288 the same holds with more limbs: write u = sum of u_t * 2^(64t) over 64-bit limbs u_0..u_{L'-1} (the top limb 32 bits wide, L' = 4 or 5), multiply each limb by (n - i) < 2^24, propagate the carries upward from u_0, and keep the bits from position d up, taking a fixed number of word operations per draw.
+- **Constant time, inherited from HQC.** The keygen sampler's running time depends on its number of rejections, as in HQC. The decoders, the ciphertext compare and the key select are HQC's constant-time code.
+- **Parsing.** No padding bits exist (section 1), so Decaps never has to reject or canonicalise an encoding.

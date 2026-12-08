@@ -1,0 +1,13 @@
+This directory is a copy of the Lean library of Aeneas (the directory `backends/lean` of
+https://github.com/AeneasVerif/aeneas), at commit 7d2dc3990a5947c7769da8ef5e16c028fc49b592.
+Aeneas is distributed under the Apache License, Version 2.0; its text is in `LICENSE` in this
+directory.
+
+Changes from the upstream files:
+
+* `lean-toolchain`: `leanprover/lean4:v4.36.0` changed to `leanprover/lean4:v4.37.0-rc1`.
+* `lakefile.lean`: the Mathlib requirement `v4.36.0` changed to `v4.37.0-rc1`.
+* `AeneasMeta/Utils.lean`: one line changed for the newer Lean (`env.constants.find! n` to
+  `(env.find? n).get!`), as recorded in `../aeneas.patch`.
+
+No other file is changed. `lake-manifest.json` is not part of the copy.
